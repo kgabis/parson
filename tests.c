@@ -71,6 +71,7 @@ void test_custom_number_format(void);
 void test_custom_number_serialization_function(void);
 void test_object_clear(void);
 void test_array_apis(void);
+void test_value_accessors(void);
 
 void print_commits_info(const char *username, const char *repo);
 void persistence_example(void);
@@ -144,6 +145,7 @@ int tests_main(int argc, char *argv[]) {
     test_custom_number_serialization_function();
     test_object_clear();
     test_array_apis();
+    test_value_accessors();
 
     printf("Tests failed: %d\n", g_tests_failed);
     printf("Tests passed: %d\n", g_tests_passed);
@@ -944,6 +946,58 @@ static void failing_free(void *ptr) {
         g_failing_alloc.alloc_count--;
     }
     free(ptr);
+}
+
+void test_value_accessors(void) {
+    g_malloc_count = 0;
+    {
+        JSON_Value *root = json_parse_string(
+            "[null, false, true, 0, -42.5, 42.5, \"\", \"a\","
+            " \"a\\u0000b\", \"\\u00e9\", [], {}]");
+        JSON_Array *array = json_value_get_array(root);
+        const JSON_Value_Type types[] = {
+            JSONNull, JSONBoolean, JSONBoolean, JSONNumber, JSONNumber,
+            JSONNumber, JSONString, JSONString, JSONString, JSONString,
+            JSONArray, JSONObject
+        };
+        size_t i;
+
+        TEST(root != NULL);
+        TEST(json_array_get_count(array) == sizeof(types) / sizeof(types[0]));
+
+        /* All JSON types, including JSON null (distinct from a NULL pointer). */
+        for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+            TEST(json_type(json_array_get_value(array, i)) == types[i]);
+        }
+        TEST(json_type(NULL) == JSONError);
+
+        /* Valid false must be distinguishable from the failure sentinel. */
+        TEST(json_boolean(json_array_get_value(array, 1)) == 0);
+        TEST(json_boolean(json_array_get_value(array, 2)) == 1);
+        TEST(json_boolean(json_array_get_value(array, 3)) == -1);
+        TEST(json_boolean(json_array_get_value(array, 0)) == -1);
+        TEST(json_boolean(NULL) == -1);
+
+        /* Zero, negative and positive fractions; no boolean conversion. */
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 3)), 0.0));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 4)), -42.5));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 5)), 42.5));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 2)), 0.0));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 0)), 0.0));
+        TEST(DBL_EQ(json_number(NULL), 0.0));
+
+        /* Byte lengths exclude the terminator but include embedded NUL. */
+        TEST(json_string_len(json_array_get_value(array, 6)) == 0);
+        TEST(json_string_len(json_array_get_value(array, 7)) == 1);
+        TEST(json_string_len(json_array_get_value(array, 8)) == 3);
+        TEST(json_string_len(json_array_get_value(array, 9)) == 2);
+        TEST(json_string_len(json_array_get_value(array, 2)) == 0);
+        TEST(json_string_len(json_array_get_value(array, 0)) == 0);
+        TEST(json_string_len(NULL) == 0);
+
+        json_value_free(root);
+    }
+    TEST(g_malloc_count == 0);
 }
 
 void test_array_apis(void) {
