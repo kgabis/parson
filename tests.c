@@ -73,6 +73,7 @@ void test_object_clear(void);
 void test_array_apis(void);
 void test_value_accessors(void);
 void test_object_dotget_apis(void);
+void test_object_dotset_apis(void);
 
 void print_commits_info(const char *username, const char *repo);
 void persistence_example(void);
@@ -148,6 +149,7 @@ int tests_main(int argc, char *argv[]) {
     test_array_apis();
     test_value_accessors();
     test_object_dotget_apis();
+    test_object_dotset_apis();
 
     printf("Tests failed: %d\n", g_tests_failed);
     printf("Tests passed: %d\n", g_tests_passed);
@@ -1057,6 +1059,100 @@ void test_object_dotget_apis(void) {
         TEST(json_object_dotget_string_len(NULL, "top") == 0);
         TEST(json_object_dotget_string_len(NULL, "outer.text") == 0);
 
+        json_value_free(root);
+    }
+    TEST(g_malloc_count == 0);
+}
+
+void test_object_dotset_apis(void) {
+    g_malloc_count = 0;
+    {
+        JSON_Value *root = json_value_init_object();
+        JSON_Object *object = json_value_get_object(root);
+        JSON_Object *nested = NULL;
+        char embedded[] = {'a', '\0', 'b'};
+        const char *stored = NULL;
+
+        TEST(object != NULL);
+
+        /* Each wrapper creates missing ancestors, then replaces a value. */
+        TEST(json_object_dotset_boolean(object, "flags.inner.enabled", 1) == JSONSuccess);
+        TEST(json_object_dotget_boolean(object, "flags.inner.enabled") == 1);
+        TEST(json_object_dotset_boolean(object, "flags.inner.enabled", 0) == JSONSuccess);
+        TEST(json_object_dotget_boolean(object, "flags.inner.enabled") == 0);
+        TEST(json_object_dotset_null(object, "nullable.inner.value") == JSONSuccess);
+        TEST(json_value_get_type(json_object_dotget_value(object, "nullable.inner.value")) == JSONNull);
+        TEST(json_object_dotset_null(object, "flags.inner.enabled") == JSONSuccess);
+        TEST(json_value_get_type(json_object_dotget_value(object, "flags.inner.enabled")) == JSONNull);
+        TEST(json_object_dotset_boolean(object, "nullable.inner.value", 1) == JSONSuccess);
+        TEST(json_object_dotget_boolean(object, "nullable.inner.value") == 1);
+
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.value", "abcdef", 3) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner.value"), "abc"));
+        TEST(json_object_dotget_string_len(object, "strings.inner.value") == 3);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.value", embedded, sizeof(embedded)) == JSONSuccess);
+        embedded[0] = 'z'; /* The setter must copy the caller's bytes. */
+        stored = json_object_dotget_string(object, "strings.inner.value");
+        TEST(json_object_dotget_string_len(object, "strings.inner.value") == 3);
+        TEST(stored != NULL && memcmp(stored, "a\0b", 3) == 0);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.empty", "ignored", 0) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner.empty"), ""));
+        TEST(json_object_dotget_string_len(object, "strings.inner.empty") == 0);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.utf8", "\xc3\xa9", 2) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner.utf8"), "\xc3\xa9"));
+        TEST(json_object_dotget_string_len(object, "strings.inner.utf8") == 2);
+
+        /* Replacing an object must free its descendants without adding a key. */
+        nested = json_object_dotget_object(object, "strings.inner");
+        TEST(json_object_get_count(nested) == 3);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner", "x", 1) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner"), "x"));
+        TEST(json_object_get_count(json_object_get_object(object, "strings")) == 1);
+
+        /* No-dot paths also work; an empty name is a valid JSON object key. */
+        TEST(json_object_dotset_boolean(object, "direct", 1) == JSONSuccess);
+        TEST(json_object_get_boolean(object, "direct") == 1);
+        TEST(json_object_dotset_null(object, "direct") == JSONSuccess);
+        TEST(json_value_get_type(json_object_get_value(object, "direct")) == JSONNull);
+        TEST(json_object_dotset_string_with_len(object, "", "x", 1) == JSONSuccess);
+        TEST(STREQ(json_object_get_string(object, ""), "x"));
+        TEST(json_object_get_count(object) == 5);
+        json_value_free(root);
+    }
+    {
+        const char *fixture = "{\"keep\": \"original\", \"blocked\": 7, \"nested\": {\"keep\": true}}";
+        JSON_Value *root = json_parse_string(fixture);
+        JSON_Value *expected = json_parse_string(fixture);
+        JSON_Object *object = json_value_get_object(root);
+
+        TEST(object != NULL && expected != NULL);
+        /* DotSet rejects a non-object ancestor instead of replacing it. */
+        TEST(json_object_dotset_boolean(object, "blocked.child", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_null(object, "blocked.child") == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, "blocked.child", "x", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+
+        TEST(json_object_dotset_boolean(NULL, "a.b", 1) == JSONFailure);
+        TEST(json_object_dotset_null(NULL, "a.b") == JSONFailure);
+        TEST(json_object_dotset_string_with_len(NULL, "a.b", "x", 1) == JSONFailure);
+        TEST(json_object_dotset_boolean(object, NULL, 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_null(object, NULL) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, NULL, "x", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+
+        /* Invalid strings neither replace old values nor create ancestors. */
+        TEST(json_object_dotset_string_with_len(object, "keep", NULL, 0) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, "nested.keep", "\xff", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, "new.branch.value", "\xc3\xa9", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+
+        json_value_free(expected);
         json_value_free(root);
     }
     TEST(g_malloc_count == 0);
