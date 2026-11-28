@@ -72,6 +72,7 @@ void test_custom_number_serialization_function(void);
 void test_object_clear(void);
 void test_array_apis(void);
 void test_value_accessors(void);
+void test_object_dotget_apis(void);
 
 void print_commits_info(const char *username, const char *repo);
 void persistence_example(void);
@@ -146,6 +147,7 @@ int tests_main(int argc, char *argv[]) {
     test_object_clear();
     test_array_apis();
     test_value_accessors();
+    test_object_dotget_apis();
 
     printf("Tests failed: %d\n", g_tests_failed);
     printf("Tests passed: %d\n", g_tests_passed);
@@ -994,6 +996,66 @@ void test_value_accessors(void) {
         TEST(json_string_len(json_array_get_value(array, 2)) == 0);
         TEST(json_string_len(json_array_get_value(array, 0)) == 0);
         TEST(json_string_len(NULL) == 0);
+
+        json_value_free(root);
+    }
+    TEST(g_malloc_count == 0);
+}
+
+void test_object_dotget_apis(void) {
+    g_malloc_count = 0;
+    {
+        JSON_Value *root = json_parse_string(
+            "{\"top\": \"x\", \"outer\": {\"inner\": {\"id\": 42},"
+            " \"empty_object\": {}, \"text\": \"hello\", \"empty\": \"\","
+            " \"embedded\": \"a\\u0000b\", \"utf8\": \"\\u00e9\","
+            " \"number\": 7, \"null\": null, \"array\": []}}");
+        JSON_Object *object = json_value_get_object(root);
+        JSON_Object *outer = json_object_get_object(object, "outer");
+        JSON_Object *inner = json_object_get_object(outer, "inner");
+        JSON_Object *result = NULL;
+        const char *missing_paths[] = {
+            "missing", "outer.missing", "missing.child",
+            "outer.number.child", "outer.null.child", "outer.array.child", ""
+        };
+        size_t i;
+
+        TEST(object != NULL);
+        TEST(outer != NULL);
+        TEST(inner != NULL);
+
+        /* Return the stored object, not a copy or a different ancestor. */
+        TEST(json_object_dotget_object(object, "outer") == outer);
+        result = json_object_dotget_object(object, "outer.inner");
+        TEST(result != NULL && result == inner);
+        TEST(DBL_EQ(json_object_get_number(result, "id"), 42.0));
+        result = json_object_dotget_object(object, "outer.empty_object");
+        TEST(result != NULL);
+        TEST(json_object_get_count(result) == 0);
+        TEST(json_object_dotget_object(object, "outer.text") == NULL);
+        TEST(json_object_dotget_object(object, "outer.null") == NULL);
+        TEST(json_object_dotget_object(object, "outer.array") == NULL);
+
+        /* A zero length alone cannot distinguish an empty string from failure. */
+        TEST(STREQ(json_object_dotget_string(object, "outer.empty"), ""));
+        TEST(json_object_dotget_string_len(object, "outer.empty") == 0);
+        TEST(json_object_dotget_string_len(object, "top") == 1);
+        TEST(json_object_dotget_string_len(object, "outer.text") == 5);
+        TEST(json_object_dotget_string_len(object, "outer.embedded") == 3);
+        TEST(json_object_dotget_string_len(object, "outer.utf8") == 2);
+        TEST(json_object_dotget_string_len(object, "outer.inner") == 0);
+        TEST(json_object_dotget_string_len(object, "outer.number") == 0);
+        TEST(json_object_dotget_string_len(object, "outer.null") == 0);
+
+        /* Missing keys and non-object intermediate nodes cannot be traversed. */
+        for (i = 0; i < sizeof(missing_paths) / sizeof(missing_paths[0]); i++) {
+            TEST(json_object_dotget_object(object, missing_paths[i]) == NULL);
+            TEST(json_object_dotget_string_len(object, missing_paths[i]) == 0);
+        }
+        TEST(json_object_dotget_object(NULL, "outer") == NULL);
+        TEST(json_object_dotget_object(NULL, "outer.inner") == NULL);
+        TEST(json_object_dotget_string_len(NULL, "top") == 0);
+        TEST(json_object_dotget_string_len(NULL, "outer.text") == 0);
 
         json_value_free(root);
     }
