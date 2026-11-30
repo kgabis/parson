@@ -65,6 +65,7 @@ void test_suite_9(void); /* Test serialization (pretty) */
 void test_suite_10(void); /* Testing for memory leaks */
 void test_suite_11(void); /* Additional things that require testing */
 void test_suite_12(void); /* Reading past string's end */
+void test_integer_serialization(void); /* Integer formatting with the default number format */
 void test_memory_leaks(void);
 void test_failing_allocations(void);
 void test_custom_number_format(void);
@@ -142,6 +143,7 @@ int tests_main(int argc, char *argv[]) {
     test_custom_number_format();
     test_custom_number_serialization_function();
     test_object_clear();
+    test_integer_serialization();
 
     printf("Tests failed: %d\n", g_tests_failed);
     printf("Tests passed: %d\n", g_tests_passed);
@@ -627,6 +629,36 @@ void test_suite_11(void) {
     TEST(STREQ(array_with_escaped_slashes, serialized));
 }
 
+static int serializes_to(double num, const char *expected) {
+    JSON_Value *val = json_value_init_number(num);
+    char *serialized = json_serialize_to_string(val);
+    int result = STREQ(serialized, expected);
+    json_free_serialized_string(serialized);
+    json_value_free(val);
+    return result;
+}
+
+void test_integer_serialization(void) {
+    double negative_zero = -0.0;
+    TEST(serializes_to(0.0, "0"));
+    TEST(serializes_to(negative_zero, "-0"));
+    TEST(serializes_to(7.0, "7"));
+    TEST(serializes_to(-7.0, "-7"));
+    TEST(serializes_to(9.0, "9"));
+    TEST(serializes_to(10.0, "10"));
+    TEST(serializes_to(99.0, "99"));
+    TEST(serializes_to(100.0, "100"));
+    TEST(serializes_to(1000000000.0, "1000000000"));
+    TEST(serializes_to(2147483647.0, "2147483647"));
+    TEST(serializes_to(-2147483647.0, "-2147483647"));
+    TEST(serializes_to(-2147483648.0, "-2147483648"));
+    TEST(serializes_to(2147483648.0, "2147483648"));
+    TEST(serializes_to(1700000000000.0, "1700000000000"));
+    TEST(serializes_to(0.5, "0.5"));
+    TEST(serializes_to(-1.5, "-1.5"));
+    TEST(serializes_to(1e300, "1.0000000000000001e+300"));
+}
+
 void test_suite_12(void) {
     static const char buf_no_prefix[] = "\xf0\x9f\x98\x80";
     static const char buf_4_byte[] = "abcd\xf0\x9f\x98\x80";
@@ -747,6 +779,27 @@ void test_custom_number_format(void) {
         json_free_serialized_string(serialized);
         json_value_free(val);
     }
+    {
+        /* integer values must also use the custom format, compact and pretty */
+        char *serialized = NULL;
+        JSON_Value *val = json_parse_string("[42,-7]");
+        json_set_float_serialization_format("%.3f");
+        serialized = json_serialize_to_string(val);
+        TEST(STREQ(serialized, "[42.000,-7.000]"));
+        json_free_serialized_string(serialized);
+        serialized = json_serialize_to_string_pretty(val);
+        TEST(STREQ(serialized, "[\n    42.000,\n    -7.000\n]"));
+        json_free_serialized_string(serialized);
+        /* switching back to the default format */
+        json_set_float_serialization_format(NULL);
+        serialized = json_serialize_to_string(val);
+        TEST(STREQ(serialized, "[42,-7]"));
+        json_free_serialized_string(serialized);
+        serialized = json_serialize_to_string_pretty(val);
+        TEST(STREQ(serialized, "[\n    42,\n    -7\n]"));
+        json_free_serialized_string(serialized);
+        json_value_free(val);
+    }
     TEST(g_malloc_count == 0);
 }
 
@@ -768,6 +821,19 @@ void test_custom_number_serialization_function(void) {
         json_set_number_serialization_function(custom_serialization_func);
         serialized = json_serialize_to_string(val);
         TEST(STREQ(serialized, "0.6"));
+        TEST(custom_serialization_func_called);
+        json_set_number_serialization_function(NULL);
+        json_free_serialized_string(serialized);
+        json_value_free(val);
+    }
+    {
+        /* integer values must also go through the custom function */
+        char *serialized = NULL;
+        JSON_Value *val = json_value_init_number(42.0);
+        custom_serialization_func_called = 0;
+        json_set_number_serialization_function(custom_serialization_func);
+        serialized = json_serialize_to_string(val);
+        TEST(STREQ(serialized, "42.0"));
         TEST(custom_serialization_func_called);
         json_set_number_serialization_function(NULL);
         json_free_serialized_string(serialized);

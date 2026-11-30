@@ -66,6 +66,7 @@
 
 #ifndef PARSON_DEFAULT_FLOAT_FORMAT
 #define PARSON_DEFAULT_FLOAT_FORMAT "%1.17g" /* do not increase precision without incresing NUM_BUF_SIZE */
+#define PARSON_BUILTIN_FLOAT_FORMAT /* the integer fast path below is only valid for "%1.17g" */
 #endif
 
 #ifndef PARSON_NUM_BUF_SIZE
@@ -1151,6 +1152,51 @@ static JSON_Value * parse_null_value(const char **string) {
                                 }\
                             } while (0)
 
+#ifdef PARSON_BUILTIN_FLOAT_FORMAT
+/* Fast path for the built-in "%1.17g" format. For a nonzero integer with magnitude at most
+ * 2147483647 (10 digits), "%1.17g" prints plain decimal digits with no exponent and no
+ * fraction, so writing the digits directly gives byte-identical output. The range is chosen
+ * so that the value always fits in a long (at least 32 bits in C89). Zero is left to the
+ * formatter so that -0.0 needs no special handling. Returns -1 when the value is not handled. */
+static const char parson_digit_pairs[201] =
+    "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+    "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+static int parson_try_format_integer(double num, char *out) {
+    char digits[16];
+    char *start = digits + sizeof(digits);
+    unsigned long magnitude = 0;
+    int len = 0;
+    if (!(num >= -2147483647.0 && num <= 2147483647.0)) { /* also rejects NaN */
+        return -1;
+    }
+    if (num == 0.0 || num != (double)(long)num) {
+        return -1;
+    }
+    magnitude = num < 0.0 ? (unsigned long)(-(long)num) : (unsigned long)(long)num;
+    while (magnitude >= 100) {
+        unsigned long pair = (magnitude % 100) * 2;
+        magnitude /= 100;
+        *--start = parson_digit_pairs[pair + 1];
+        *--start = parson_digit_pairs[pair];
+    }
+    if (magnitude >= 10) {
+        *--start = parson_digit_pairs[magnitude * 2 + 1];
+        *--start = parson_digit_pairs[magnitude * 2];
+    } else {
+        *--start = (char)('0' + magnitude);
+    }
+    if (num < 0.0) {
+        *--start = '-';
+    }
+    len = (int)(digits + sizeof(digits) - start);
+    memcpy(out, start, (size_t)len);
+    out[len] = '\0';
+    return len;
+}
+#endif
+
 static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int level, parson_bool_t is_pretty, char *num_buf)
 {
     const char *key = NULL, *string = NULL;
@@ -1274,8 +1320,16 @@ static int json_serialize_to_buffer_r(const JSON_Value *value, char *buf, int le
             if (parson_number_serialization_function) {
                 written = parson_number_serialization_function(num, num_buf);
             } else {
-                const char *float_format = parson_float_format ? parson_float_format : PARSON_DEFAULT_FLOAT_FORMAT;
-                written = parson_sprintf(num_buf, float_format, num);
+                written = -1;
+#ifdef PARSON_BUILTIN_FLOAT_FORMAT
+                if (parson_float_format == NULL) {
+                    written = parson_try_format_integer(num, num_buf);
+                }
+#endif
+                if (written < 0) {
+                    const char *float_format = parson_float_format ? parson_float_format : PARSON_DEFAULT_FLOAT_FORMAT;
+                    written = parson_sprintf(num_buf, float_format, num);
+                }
             }
             if (written < 0) {
                 return -1;
