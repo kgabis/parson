@@ -74,6 +74,7 @@ void test_array_apis(void);
 void test_value_accessors(void);
 void test_object_dotget_apis(void);
 void test_object_dotset_apis(void);
+void test_serialize_string_escapes(void);
 
 void print_commits_info(const char *username, const char *repo);
 void persistence_example(void);
@@ -150,6 +151,7 @@ int tests_main(int argc, char *argv[]) {
     test_value_accessors();
     test_object_dotget_apis();
     test_object_dotset_apis();
+    test_serialize_string_escapes();
 
     printf("Tests failed: %d\n", g_tests_failed);
     printf("Tests passed: %d\n", g_tests_passed);
@@ -1292,5 +1294,97 @@ void test_array_apis(void) {
     }
 
     /* no memory leaks in any of the above */
+    TEST(g_malloc_count == 0);
+}
+
+void test_serialize_string_escapes(void) {
+    g_malloc_count = 0;
+
+    /* ---- all control characters 0x00-0x1f (must be escaped) ---- */
+    {
+        char input[32];
+        char expected[256];
+        char *pos = expected;
+        char *serialized = NULL;
+        JSON_Value *val = NULL;
+        JSON_Value *parsed = NULL;
+        int i;
+
+        for (i = 0; i < 32; i++) {
+            input[i] = (char)i;
+        }
+        *pos++ = '\"';
+        for (i = 0; i < 32; i++) {
+            switch (i) {
+                case '\b': strcpy(pos, "\\b"); break;
+                case '\t': strcpy(pos, "\\t"); break;
+                case '\n': strcpy(pos, "\\n"); break;
+                case '\f': strcpy(pos, "\\f"); break;
+                case '\r': strcpy(pos, "\\r"); break;
+                default:   sprintf(pos, "\\u%04x", i); break;
+            }
+            pos += strlen(pos);
+        }
+        strcpy(pos, "\"");
+
+        val = json_value_init_string_with_len(input, 32);
+        TEST(val != NULL);
+        serialized = json_serialize_to_string(val);
+        TEST(serialized != NULL && strcmp(serialized, expected) == 0);
+        TEST(json_serialization_size(val) == strlen(expected) + 1);
+
+        /* round trip: parse(serialize(x)) == x */
+        parsed = json_parse_string(serialized);
+        TEST(parsed != NULL);
+        TEST(json_value_get_string_len(parsed) == 32);
+        TEST(memcmp(json_value_get_string(parsed), input, 32) == 0);
+        TEST(json_value_equals(val, parsed));
+
+        json_free_serialized_string(serialized);
+        json_value_free(parsed);
+        json_value_free(val);
+    }
+
+    /* ---- boundary: 0x1f (last escaped) vs 0x20 (first printable) ---- */
+    {
+        char *serialized = NULL;
+        JSON_Value *val = json_value_init_string_with_len("\x1f\x20", 2);
+        serialized = json_serialize_to_string(val);
+        TEST(STREQ(serialized, "\"\\u001f \""));
+        json_free_serialized_string(serialized);
+        json_value_free(val);
+    }
+
+    /* ---- boundary: 0x7f (DEL) is not escaped by JSON ---- */
+    {
+        char *serialized = NULL;
+        JSON_Value *val = json_value_init_string("a\x7f" "b");
+        serialized = json_serialize_to_string(val);
+        TEST(STREQ(serialized, "\"a\x7f" "b\""));
+        json_free_serialized_string(serialized);
+        json_value_free(val);
+    }
+
+    /* ---- control characters inside an object, pretty serialization ---- */
+    {
+        char *serialized = NULL;
+        JSON_Value *root = json_value_init_object();
+        JSON_Object *obj = json_value_get_object(root);
+        TEST(json_object_set_string(obj, "k\x01", "v\x1e") == JSONSuccess);
+        serialized = json_serialize_to_string_pretty(root);
+        TEST(STREQ(serialized, "{\n    \"k\\u0001\": \"v\\u001e\"\n}"));
+        json_free_serialized_string(serialized);
+        json_value_free(root);
+    }
+
+    /* ---- serialization into a buffer that is too small ---- */
+    {
+        char small_buf[4];
+        JSON_Value *val = json_value_init_string("\x01\x02");
+        /* needs 15 bytes: "\u0001\u0002" + '\0' */
+        TEST(json_serialize_to_buffer(val, small_buf, sizeof(small_buf)) == JSONFailure);
+        json_value_free(val);
+    }
+
     TEST(g_malloc_count == 0);
 }
