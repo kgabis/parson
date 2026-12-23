@@ -70,6 +70,7 @@ void test_failing_allocations(void);
 void test_custom_number_format(void);
 void test_custom_number_serialization_function(void);
 void test_object_clear(void);
+void test_dotset_allocation_failure_parent(void);
 
 void print_commits_info(const char *username, const char *repo);
 void persistence_example(void);
@@ -142,6 +143,7 @@ int tests_main(int argc, char *argv[]) {
     test_custom_number_format();
     test_custom_number_serialization_function();
     test_object_clear();
+    test_dotset_allocation_failure_parent();
 
     printf("Tests failed: %d\n", g_tests_failed);
     printf("Tests passed: %d\n", g_tests_passed);
@@ -787,6 +789,47 @@ void test_object_clear(void) {
         json_value_free(val);
     }
     TEST(g_malloc_count == 0);
+}
+
+void test_dotset_allocation_failure_parent(void) {
+    int n = 0;
+    int saw_failure = 0;
+    JSON_Value *root = NULL;
+    JSON_Object *obj = NULL;
+    JSON_Value *child = NULL;
+
+    json_set_allocation_functions(failing_malloc, failing_free);
+    while (1) {
+        g_failing_alloc.should_fail = 0;
+        g_failing_alloc.alloc_count = 0;
+        g_failing_alloc.total_count = 0;
+        g_failing_alloc.has_failed = 0;
+
+        root = json_value_init_object();
+        obj = json_value_get_object(root);
+        child = json_value_init_number(42);
+
+        g_failing_alloc.allocation_to_fail = g_failing_alloc.total_count + n;
+        g_failing_alloc.should_fail = 1;
+
+        if (json_object_dotset_value(obj, "a.b", child) != JSONSuccess) {
+            saw_failure = 1;
+            TEST(json_value_get_parent(child) == NULL);
+            g_failing_alloc.should_fail = 0;
+            TEST(json_object_set_value(obj, "fallback", child) == JSONSuccess);
+        }
+
+        g_failing_alloc.should_fail = 0;
+        json_value_free(root);
+        TEST(g_failing_alloc.alloc_count == 0);
+
+        if (!g_failing_alloc.has_failed) {
+            break;
+        }
+        n++;
+    }
+    TEST(saw_failure);
+    json_set_allocation_functions(counted_malloc, counted_free);
 }
 
 void print_commits_info(const char *username, const char *repo) {
