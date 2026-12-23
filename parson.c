@@ -673,6 +673,8 @@ static JSON_Status json_object_remove_internal(JSON_Object *object, const char *
         val = object->values[item_ix];
         json_value_free(val);
         val = NULL;
+    } else {
+        object->values[item_ix]->parent = NULL;
     }
 
     parson_free(object->names[item_ix]);
