@@ -72,6 +72,9 @@ void test_custom_number_serialization_function(void);
 void test_object_clear(void);
 void test_array_apis(void);
 void test_value_accessors(void);
+void test_deep_copy_types(void);
+void test_deep_copy_nested(void);
+void test_deep_copy_independence(void);
 void test_object_dotget_apis(void);
 void test_object_dotset_apis(void);
 void test_serialize_string_escapes(void);
@@ -149,6 +152,9 @@ int tests_main(int argc, char *argv[]) {
     test_object_clear();
     test_array_apis();
     test_value_accessors();
+    test_deep_copy_types();
+    test_deep_copy_nested();
+    test_deep_copy_independence();
     test_object_dotget_apis();
     test_object_dotset_apis();
     test_serialize_string_escapes();
@@ -952,6 +958,153 @@ static void failing_free(void *ptr) {
         g_failing_alloc.alloc_count--;
     }
     free(ptr);
+}
+
+void test_deep_copy_types(void) {
+    const char *inputs[] = {
+        "null", "false", "true", "0", "-42.5", "42.5",
+        "\"\"", "\"a\"", "\"a\\u0000b\"", "\"\\u00e9\"", "[]", "{}"
+    };
+    const JSON_Value_Type types[] = {
+        JSONNull, JSONBoolean, JSONBoolean, JSONNumber, JSONNumber, JSONNumber,
+        JSONString, JSONString, JSONString, JSONString, JSONArray, JSONObject
+    };
+    const char *strings[] = { "", "a", "a\0b", "\xc3\xa9" };
+    const size_t lengths[] = { 0, 1, 3, 2 };
+    const double numbers[] = { 0.0, -42.5, 42.5 };
+    size_t i;
+
+    g_malloc_count = 0;
+    TEST(json_value_deep_copy(NULL) == NULL);
+    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        JSON_Value *source = json_parse_string(inputs[i]);
+        JSON_Value *copy = json_value_deep_copy(source);
+        TEST(source != NULL);
+        TEST(copy != NULL && copy != source);
+        TEST(json_value_get_type(copy) == types[i]);
+        TEST(json_value_equals(source, copy));
+        TEST(json_value_get_parent(copy) == NULL);
+        if (types[i] == JSONString) {
+            TEST(json_value_get_string(copy) != json_value_get_string(source));
+        }
+        json_value_free(source);
+        /* Explicit oracles still apply after the source has been freed. */
+        if (types[i] == JSONBoolean) {
+            TEST(json_value_get_boolean(copy) == (i == 2 ? 1 : 0));
+        } else if (types[i] == JSONNumber) {
+            TEST(DBL_EQ(json_value_get_number(copy), numbers[i - 3]));
+        } else if (types[i] == JSONString) {
+            const char *str = json_value_get_string(copy);
+            TEST(json_value_get_string_len(copy) == lengths[i - 6]);
+            TEST(str != NULL && json_value_get_string_len(copy) == lengths[i - 6] &&
+                 memcmp(str, strings[i - 6], lengths[i - 6] + 1) == 0);
+        } else if (types[i] == JSONArray) {
+            TEST(json_array_get_count(json_array(copy)) == 0);
+            TEST(json_array_append_null(json_array(copy)) == JSONSuccess);
+            TEST(json_array_get_count(json_array(copy)) == 1);
+        } else if (types[i] == JSONObject) {
+            TEST(json_object_get_count(json_object(copy)) == 0);
+            TEST(json_object_set_null(json_object(copy), "") == JSONSuccess);
+            TEST(json_object_has_value_of_type(json_object(copy), "", JSONNull));
+        }
+        json_value_free(copy);
+        TEST(g_malloc_count == 0);
+    }
+}
+
+void test_deep_copy_nested(void) {
+    char input[256] = "";
+    JSON_Value *source, *copy, *source_node, *copy_node;
+    size_t i;
+
+    g_malloc_count = 0;
+    /* Sixteen object/array pairs: 32 container levels above the leaf. */
+    for (i = 0; i < 16; i++) {
+        strcat(input, "{\"child\":[");
+    }
+    strcat(input, "{\"value\":7}");
+    for (i = 0; i < 16; i++) {
+        strcat(input, "]}");
+    }
+    source = json_parse_string(input);
+    copy = json_value_deep_copy(source);
+    TEST(source != NULL);
+    TEST(copy != NULL && copy != source);
+    TEST(json_value_equals(source, copy));
+    TEST(json_value_get_parent(copy) == NULL);
+    source_node = source;
+    copy_node = copy;
+    for (i = 0; i < 16; i++) {
+        JSON_Value *source_array = json_object_get_value(json_object(source_node), "child");
+        JSON_Value *copy_array = json_object_get_value(json_object(copy_node), "child");
+        JSON_Value *copy_child = json_array_get_value(json_array(copy_array), 0);
+        TEST(json_value_get_type(copy_node) == JSONObject);
+        TEST(json_object_get_count(json_object(copy_node)) == 1);
+        TEST(copy_array != NULL && copy_array != source_array);
+        TEST(json_value_get_type(copy_array) == JSONArray);
+        TEST(json_array_get_count(json_array(copy_array)) == 1);
+        TEST(json_value_get_parent(copy_array) == copy_node);
+        TEST(copy_child != NULL && json_value_get_parent(copy_child) == copy_array);
+        source_node = json_array_get_value(json_array(source_array), 0);
+        copy_node = copy_child;
+        TEST(copy_node != NULL && copy_node != source_node);
+    }
+    TEST(DBL_EQ(json_object_get_number(json_object(copy_node), "value"), 7.0));
+    TEST(json_object_set_number(json_object(copy_node), "value", 99.0) == JSONSuccess);
+    TEST(DBL_EQ(json_object_get_number(json_object(source_node), "value"), 7.0));
+    TEST(DBL_EQ(json_object_get_number(json_object(copy_node), "value"), 99.0));
+    json_value_free(source);
+    TEST(DBL_EQ(json_object_get_number(json_object(copy_node), "value"), 99.0));
+    json_value_free(copy);
+    TEST(g_malloc_count == 0);
+}
+
+void test_deep_copy_independence(void) {
+    const char *input = "{\"\":\"a\\u0000b\",\"items\":[{\"name\":\"old\"},true,null,2],\"meta\":{\"keep\":1}}";
+    JSON_Value *source, *copy, *expected, *subtree;
+    JSON_Array *source_items, *copy_items;
+
+    g_malloc_count = 0;
+    source = json_parse_string(input);
+    expected = json_parse_string(input);
+    copy = json_value_deep_copy(source);
+    source_items = json_object_get_array(json_object(source), "items");
+    copy_items = json_object_get_array(json_object(copy), "items");
+    TEST(source != NULL && expected != NULL);
+    TEST(copy != NULL && copy != source);
+    TEST(json_value_equals(copy, expected));
+    TEST(source_items != NULL && copy_items != NULL && source_items != copy_items);
+    TEST(json_object_set_string(json_array_get_object(copy_items, 0), "name", "copy") == JSONSuccess);
+    TEST(json_array_replace_boolean(copy_items, 1, 0) == JSONSuccess);
+    TEST(json_array_append_number(copy_items, 9) == JSONSuccess);
+    TEST(json_object_remove(json_object(copy), "meta") == JSONSuccess);
+    TEST(json_object_set_string(json_object(copy), "", "changed") == JSONSuccess);
+    TEST(json_value_equals(source, expected));
+    json_value_free(expected);
+    expected = json_parse_string("{\"\":\"changed\",\"items\":[{\"name\":\"copy\"},false,null,2,9]}");
+    TEST(expected != NULL && json_value_equals(copy, expected));
+
+    /* Copy a non-root value: its parent must not be inherited. */
+    subtree = json_value_deep_copy(json_array_get_value(source_items, 0));
+    TEST(subtree != NULL && subtree != json_array_get_value(source_items, 0));
+    TEST(json_value_get_parent(subtree) == NULL);
+    TEST(json_object_set_string(json_array_get_object(source_items, 0), "name", "source") == JSONSuccess);
+    TEST(json_array_clear(source_items) == JSONSuccess);
+    TEST(json_object_dotset_number(json_object(source), "meta.keep", 3) == JSONSuccess);
+    TEST(json_value_equals(copy, expected));
+    json_value_free(source);
+    TEST(json_value_equals(copy, expected));
+    TEST(STREQ(json_object_get_string(json_object(subtree), "name"), "old"));
+    TEST(json_array_append_value(copy_items, subtree) == JSONSuccess);
+    if (json_value_get_parent(subtree) == NULL) {
+        json_value_free(subtree);
+    } else {
+        TEST(json_value_get_parent(subtree) == json_array_get_wrapping_value(copy_items));
+        TEST(STREQ(json_object_get_string(json_array_get_object(copy_items, 5), "name"), "old"));
+    }
+    json_value_free(expected);
+    json_value_free(copy);
+    TEST(g_malloc_count == 0);
 }
 
 void test_value_accessors(void) {
