@@ -70,6 +70,14 @@ void test_failing_allocations(void);
 void test_custom_number_format(void);
 void test_custom_number_serialization_function(void);
 void test_object_clear(void);
+void test_array_apis(void);
+void test_value_accessors(void);
+void test_deep_copy_types(void);
+void test_deep_copy_nested(void);
+void test_deep_copy_independence(void);
+void test_object_dotget_apis(void);
+void test_object_dotset_apis(void);
+void test_serialize_string_escapes(void);
 
 void print_commits_info(const char *username, const char *repo);
 void persistence_example(void);
@@ -142,6 +150,14 @@ int tests_main(int argc, char *argv[]) {
     test_custom_number_format();
     test_custom_number_serialization_function();
     test_object_clear();
+    test_array_apis();
+    test_value_accessors();
+    test_deep_copy_types();
+    test_deep_copy_nested();
+    test_deep_copy_independence();
+    test_object_dotget_apis();
+    test_object_dotset_apis();
+    test_serialize_string_escapes();
 
     printf("Tests failed: %d\n", g_tests_failed);
     printf("Tests passed: %d\n", g_tests_passed);
@@ -942,4 +958,589 @@ static void failing_free(void *ptr) {
         g_failing_alloc.alloc_count--;
     }
     free(ptr);
+}
+
+void test_deep_copy_types(void) {
+    const char *inputs[] = {
+        "null", "false", "true", "0", "-42.5", "42.5",
+        "\"\"", "\"a\"", "\"a\\u0000b\"", "\"\\u00e9\"", "[]", "{}"
+    };
+    const JSON_Value_Type types[] = {
+        JSONNull, JSONBoolean, JSONBoolean, JSONNumber, JSONNumber, JSONNumber,
+        JSONString, JSONString, JSONString, JSONString, JSONArray, JSONObject
+    };
+    const char *strings[] = { "", "a", "a\0b", "\xc3\xa9" };
+    const size_t lengths[] = { 0, 1, 3, 2 };
+    const double numbers[] = { 0.0, -42.5, 42.5 };
+    size_t i;
+
+    g_malloc_count = 0;
+    TEST(json_value_deep_copy(NULL) == NULL);
+    for (i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        JSON_Value *source = json_parse_string(inputs[i]);
+        JSON_Value *copy = json_value_deep_copy(source);
+        TEST(source != NULL);
+        TEST(copy != NULL && copy != source);
+        TEST(json_value_get_type(copy) == types[i]);
+        TEST(json_value_equals(source, copy));
+        TEST(json_value_get_parent(copy) == NULL);
+        if (types[i] == JSONString) {
+            TEST(json_value_get_string(copy) != json_value_get_string(source));
+        }
+        json_value_free(source);
+        /* Explicit oracles still apply after the source has been freed. */
+        if (types[i] == JSONBoolean) {
+            TEST(json_value_get_boolean(copy) == (i == 2 ? 1 : 0));
+        } else if (types[i] == JSONNumber) {
+            TEST(DBL_EQ(json_value_get_number(copy), numbers[i - 3]));
+        } else if (types[i] == JSONString) {
+            const char *str = json_value_get_string(copy);
+            TEST(json_value_get_string_len(copy) == lengths[i - 6]);
+            TEST(str != NULL && json_value_get_string_len(copy) == lengths[i - 6] &&
+                 memcmp(str, strings[i - 6], lengths[i - 6] + 1) == 0);
+        } else if (types[i] == JSONArray) {
+            TEST(json_array_get_count(json_array(copy)) == 0);
+            TEST(json_array_append_null(json_array(copy)) == JSONSuccess);
+            TEST(json_array_get_count(json_array(copy)) == 1);
+        } else if (types[i] == JSONObject) {
+            TEST(json_object_get_count(json_object(copy)) == 0);
+            TEST(json_object_set_null(json_object(copy), "") == JSONSuccess);
+            TEST(json_object_has_value_of_type(json_object(copy), "", JSONNull));
+        }
+        json_value_free(copy);
+        TEST(g_malloc_count == 0);
+    }
+}
+
+void test_deep_copy_nested(void) {
+    char input[256] = "";
+    JSON_Value *source, *copy, *source_node, *copy_node;
+    size_t i;
+
+    g_malloc_count = 0;
+    /* Sixteen object/array pairs: 32 container levels above the leaf. */
+    for (i = 0; i < 16; i++) {
+        strcat(input, "{\"child\":[");
+    }
+    strcat(input, "{\"value\":7}");
+    for (i = 0; i < 16; i++) {
+        strcat(input, "]}");
+    }
+    source = json_parse_string(input);
+    copy = json_value_deep_copy(source);
+    TEST(source != NULL);
+    TEST(copy != NULL && copy != source);
+    TEST(json_value_equals(source, copy));
+    TEST(json_value_get_parent(copy) == NULL);
+    source_node = source;
+    copy_node = copy;
+    for (i = 0; i < 16; i++) {
+        JSON_Value *source_array = json_object_get_value(json_object(source_node), "child");
+        JSON_Value *copy_array = json_object_get_value(json_object(copy_node), "child");
+        JSON_Value *copy_child = json_array_get_value(json_array(copy_array), 0);
+        TEST(json_value_get_type(copy_node) == JSONObject);
+        TEST(json_object_get_count(json_object(copy_node)) == 1);
+        TEST(copy_array != NULL && copy_array != source_array);
+        TEST(json_value_get_type(copy_array) == JSONArray);
+        TEST(json_array_get_count(json_array(copy_array)) == 1);
+        TEST(json_value_get_parent(copy_array) == copy_node);
+        TEST(copy_child != NULL && json_value_get_parent(copy_child) == copy_array);
+        source_node = json_array_get_value(json_array(source_array), 0);
+        copy_node = copy_child;
+        TEST(copy_node != NULL && copy_node != source_node);
+    }
+    TEST(DBL_EQ(json_object_get_number(json_object(copy_node), "value"), 7.0));
+    TEST(json_object_set_number(json_object(copy_node), "value", 99.0) == JSONSuccess);
+    TEST(DBL_EQ(json_object_get_number(json_object(source_node), "value"), 7.0));
+    TEST(DBL_EQ(json_object_get_number(json_object(copy_node), "value"), 99.0));
+    json_value_free(source);
+    TEST(DBL_EQ(json_object_get_number(json_object(copy_node), "value"), 99.0));
+    json_value_free(copy);
+    TEST(g_malloc_count == 0);
+}
+
+void test_deep_copy_independence(void) {
+    const char *input = "{\"\":\"a\\u0000b\",\"items\":[{\"name\":\"old\"},true,null,2],\"meta\":{\"keep\":1}}";
+    JSON_Value *source, *copy, *expected, *subtree;
+    JSON_Array *source_items, *copy_items;
+
+    g_malloc_count = 0;
+    source = json_parse_string(input);
+    expected = json_parse_string(input);
+    copy = json_value_deep_copy(source);
+    source_items = json_object_get_array(json_object(source), "items");
+    copy_items = json_object_get_array(json_object(copy), "items");
+    TEST(source != NULL && expected != NULL);
+    TEST(copy != NULL && copy != source);
+    TEST(json_value_equals(copy, expected));
+    TEST(source_items != NULL && copy_items != NULL && source_items != copy_items);
+    TEST(json_object_set_string(json_array_get_object(copy_items, 0), "name", "copy") == JSONSuccess);
+    TEST(json_array_replace_boolean(copy_items, 1, 0) == JSONSuccess);
+    TEST(json_array_append_number(copy_items, 9) == JSONSuccess);
+    TEST(json_object_remove(json_object(copy), "meta") == JSONSuccess);
+    TEST(json_object_set_string(json_object(copy), "", "changed") == JSONSuccess);
+    TEST(json_value_equals(source, expected));
+    json_value_free(expected);
+    expected = json_parse_string("{\"\":\"changed\",\"items\":[{\"name\":\"copy\"},false,null,2,9]}");
+    TEST(expected != NULL && json_value_equals(copy, expected));
+
+    /* Copy a non-root value: its parent must not be inherited. */
+    subtree = json_value_deep_copy(json_array_get_value(source_items, 0));
+    TEST(subtree != NULL && subtree != json_array_get_value(source_items, 0));
+    TEST(json_value_get_parent(subtree) == NULL);
+    TEST(json_object_set_string(json_array_get_object(source_items, 0), "name", "source") == JSONSuccess);
+    TEST(json_array_clear(source_items) == JSONSuccess);
+    TEST(json_object_dotset_number(json_object(source), "meta.keep", 3) == JSONSuccess);
+    TEST(json_value_equals(copy, expected));
+    json_value_free(source);
+    TEST(json_value_equals(copy, expected));
+    TEST(STREQ(json_object_get_string(json_object(subtree), "name"), "old"));
+    TEST(json_array_append_value(copy_items, subtree) == JSONSuccess);
+    if (json_value_get_parent(subtree) == NULL) {
+        json_value_free(subtree);
+    } else {
+        TEST(json_value_get_parent(subtree) == json_array_get_wrapping_value(copy_items));
+        TEST(STREQ(json_object_get_string(json_array_get_object(copy_items, 5), "name"), "old"));
+    }
+    json_value_free(expected);
+    json_value_free(copy);
+    TEST(g_malloc_count == 0);
+}
+
+void test_value_accessors(void) {
+    g_malloc_count = 0;
+    {
+        JSON_Value *root = json_parse_string(
+            "[null, false, true, 0, -42.5, 42.5, \"\", \"a\","
+            " \"a\\u0000b\", \"\\u00e9\", [], {}]");
+        JSON_Array *array = json_value_get_array(root);
+        const JSON_Value_Type types[] = {
+            JSONNull, JSONBoolean, JSONBoolean, JSONNumber, JSONNumber,
+            JSONNumber, JSONString, JSONString, JSONString, JSONString,
+            JSONArray, JSONObject
+        };
+        size_t i;
+
+        TEST(root != NULL);
+        TEST(json_array_get_count(array) == sizeof(types) / sizeof(types[0]));
+
+        /* All JSON types, including JSON null (distinct from a NULL pointer). */
+        for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+            TEST(json_type(json_array_get_value(array, i)) == types[i]);
+        }
+        TEST(json_type(NULL) == JSONError);
+
+        /* Valid false must be distinguishable from the failure sentinel. */
+        TEST(json_boolean(json_array_get_value(array, 1)) == 0);
+        TEST(json_boolean(json_array_get_value(array, 2)) == 1);
+        TEST(json_boolean(json_array_get_value(array, 3)) == -1);
+        TEST(json_boolean(json_array_get_value(array, 0)) == -1);
+        TEST(json_boolean(NULL) == -1);
+
+        /* Zero, negative and positive fractions; no boolean conversion. */
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 3)), 0.0));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 4)), -42.5));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 5)), 42.5));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 2)), 0.0));
+        TEST(DBL_EQ(json_number(json_array_get_value(array, 0)), 0.0));
+        TEST(DBL_EQ(json_number(NULL), 0.0));
+
+        /* Byte lengths exclude the terminator but include embedded NUL. */
+        TEST(json_string_len(json_array_get_value(array, 6)) == 0);
+        TEST(json_string_len(json_array_get_value(array, 7)) == 1);
+        TEST(json_string_len(json_array_get_value(array, 8)) == 3);
+        TEST(json_string_len(json_array_get_value(array, 9)) == 2);
+        TEST(json_string_len(json_array_get_value(array, 2)) == 0);
+        TEST(json_string_len(json_array_get_value(array, 0)) == 0);
+        TEST(json_string_len(NULL) == 0);
+
+        json_value_free(root);
+    }
+    TEST(g_malloc_count == 0);
+}
+
+void test_object_dotget_apis(void) {
+    g_malloc_count = 0;
+    {
+        JSON_Value *root = json_parse_string(
+            "{\"top\": \"x\", \"outer\": {\"inner\": {\"id\": 42},"
+            " \"empty_object\": {}, \"text\": \"hello\", \"empty\": \"\","
+            " \"embedded\": \"a\\u0000b\", \"utf8\": \"\\u00e9\","
+            " \"number\": 7, \"null\": null, \"array\": []}}");
+        JSON_Object *object = json_value_get_object(root);
+        JSON_Object *outer = json_object_get_object(object, "outer");
+        JSON_Object *inner = json_object_get_object(outer, "inner");
+        JSON_Object *result = NULL;
+        const char *missing_paths[] = {
+            "missing", "outer.missing", "missing.child",
+            "outer.number.child", "outer.null.child", "outer.array.child", ""
+        };
+        size_t i;
+
+        TEST(object != NULL);
+        TEST(outer != NULL);
+        TEST(inner != NULL);
+
+        /* Return the stored object, not a copy or a different ancestor. */
+        TEST(json_object_dotget_object(object, "outer") == outer);
+        result = json_object_dotget_object(object, "outer.inner");
+        TEST(result != NULL && result == inner);
+        TEST(DBL_EQ(json_object_get_number(result, "id"), 42.0));
+        result = json_object_dotget_object(object, "outer.empty_object");
+        TEST(result != NULL);
+        TEST(json_object_get_count(result) == 0);
+        TEST(json_object_dotget_object(object, "outer.text") == NULL);
+        TEST(json_object_dotget_object(object, "outer.null") == NULL);
+        TEST(json_object_dotget_object(object, "outer.array") == NULL);
+
+        /* A zero length alone cannot distinguish an empty string from failure. */
+        TEST(STREQ(json_object_dotget_string(object, "outer.empty"), ""));
+        TEST(json_object_dotget_string_len(object, "outer.empty") == 0);
+        TEST(json_object_dotget_string_len(object, "top") == 1);
+        TEST(json_object_dotget_string_len(object, "outer.text") == 5);
+        TEST(json_object_dotget_string_len(object, "outer.embedded") == 3);
+        TEST(json_object_dotget_string_len(object, "outer.utf8") == 2);
+        TEST(json_object_dotget_string_len(object, "outer.inner") == 0);
+        TEST(json_object_dotget_string_len(object, "outer.number") == 0);
+        TEST(json_object_dotget_string_len(object, "outer.null") == 0);
+
+        /* Missing keys and non-object intermediate nodes cannot be traversed. */
+        for (i = 0; i < sizeof(missing_paths) / sizeof(missing_paths[0]); i++) {
+            TEST(json_object_dotget_object(object, missing_paths[i]) == NULL);
+            TEST(json_object_dotget_string_len(object, missing_paths[i]) == 0);
+        }
+        TEST(json_object_dotget_object(NULL, "outer") == NULL);
+        TEST(json_object_dotget_object(NULL, "outer.inner") == NULL);
+        TEST(json_object_dotget_string_len(NULL, "top") == 0);
+        TEST(json_object_dotget_string_len(NULL, "outer.text") == 0);
+
+        json_value_free(root);
+    }
+    TEST(g_malloc_count == 0);
+}
+
+void test_object_dotset_apis(void) {
+    g_malloc_count = 0;
+    {
+        JSON_Value *root = json_value_init_object();
+        JSON_Object *object = json_value_get_object(root);
+        JSON_Object *nested = NULL;
+        char embedded[] = {'a', '\0', 'b'};
+        const char *stored = NULL;
+
+        TEST(object != NULL);
+
+        /* Each wrapper creates missing ancestors, then replaces a value. */
+        TEST(json_object_dotset_boolean(object, "flags.inner.enabled", 1) == JSONSuccess);
+        TEST(json_object_dotget_boolean(object, "flags.inner.enabled") == 1);
+        TEST(json_object_dotset_boolean(object, "flags.inner.enabled", 0) == JSONSuccess);
+        TEST(json_object_dotget_boolean(object, "flags.inner.enabled") == 0);
+        TEST(json_object_dotset_null(object, "nullable.inner.value") == JSONSuccess);
+        TEST(json_value_get_type(json_object_dotget_value(object, "nullable.inner.value")) == JSONNull);
+        TEST(json_object_dotset_null(object, "flags.inner.enabled") == JSONSuccess);
+        TEST(json_value_get_type(json_object_dotget_value(object, "flags.inner.enabled")) == JSONNull);
+        TEST(json_object_dotset_boolean(object, "nullable.inner.value", 1) == JSONSuccess);
+        TEST(json_object_dotget_boolean(object, "nullable.inner.value") == 1);
+
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.value", "abcdef", 3) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner.value"), "abc"));
+        TEST(json_object_dotget_string_len(object, "strings.inner.value") == 3);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.value", embedded, sizeof(embedded)) == JSONSuccess);
+        embedded[0] = 'z'; /* The setter must copy the caller's bytes. */
+        stored = json_object_dotget_string(object, "strings.inner.value");
+        TEST(json_object_dotget_string_len(object, "strings.inner.value") == 3);
+        TEST(stored != NULL && json_object_dotget_string_len(object, "strings.inner.value") == 3 &&
+            memcmp(stored, "a\0b", 3) == 0);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.empty", "ignored", 0) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner.empty"), ""));
+        TEST(json_object_dotget_string_len(object, "strings.inner.empty") == 0);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner.utf8", "\xc3\xa9", 2) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner.utf8"), "\xc3\xa9"));
+        TEST(json_object_dotget_string_len(object, "strings.inner.utf8") == 2);
+
+        /* Replacing an object must free its descendants without adding a key. */
+        nested = json_object_dotget_object(object, "strings.inner");
+        TEST(json_object_get_count(nested) == 3);
+        TEST(json_object_dotset_string_with_len(object, "strings.inner", "x", 1) == JSONSuccess);
+        TEST(STREQ(json_object_dotget_string(object, "strings.inner"), "x"));
+        TEST(json_object_get_count(json_object_get_object(object, "strings")) == 1);
+
+        /* No-dot paths also work; an empty name is a valid JSON object key. */
+        TEST(json_object_dotset_boolean(object, "direct", 1) == JSONSuccess);
+        TEST(json_object_get_boolean(object, "direct") == 1);
+        TEST(json_object_dotset_null(object, "direct") == JSONSuccess);
+        TEST(json_value_get_type(json_object_get_value(object, "direct")) == JSONNull);
+        TEST(json_object_dotset_string_with_len(object, "", "x", 1) == JSONSuccess);
+        TEST(STREQ(json_object_get_string(object, ""), "x"));
+        TEST(json_object_get_count(object) == 5);
+        json_value_free(root);
+    }
+    {
+        const char *fixture = "{\"keep\": \"original\", \"blocked\": 7, \"nested\": {\"keep\": true}}";
+        JSON_Value *root = json_parse_string(fixture);
+        JSON_Value *expected = json_parse_string(fixture);
+        JSON_Object *object = json_value_get_object(root);
+
+        TEST(object != NULL && expected != NULL);
+        /* DotSet rejects a non-object ancestor instead of replacing it. */
+        TEST(json_object_dotset_boolean(object, "blocked.child", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_null(object, "blocked.child") == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, "blocked.child", "x", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+
+        TEST(json_object_dotset_boolean(NULL, "a.b", 1) == JSONFailure);
+        TEST(json_object_dotset_null(NULL, "a.b") == JSONFailure);
+        TEST(json_object_dotset_string_with_len(NULL, "a.b", "x", 1) == JSONFailure);
+        TEST(json_object_dotset_boolean(object, NULL, 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_null(object, NULL) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, NULL, "x", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+
+        /* Invalid strings neither replace old values nor create ancestors. */
+        TEST(json_object_dotset_string_with_len(object, "keep", NULL, 0) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, "nested.keep", "\xff", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+        TEST(json_object_dotset_string_with_len(object, "new.branch.value", "\xc3\xa9", 1) == JSONFailure);
+        TEST(json_value_equals(root, expected));
+
+        json_value_free(expected);
+        json_value_free(root);
+    }
+    TEST(g_malloc_count == 0);
+}
+
+void test_array_apis(void) {
+    g_malloc_count = 0;
+
+/* ---- json_array_append_null / boolean / string_with_len ---- */
+    {
+        JSON_Value *root = json_value_init_array();
+        JSON_Array *arr = json_value_get_array(root);
+        const char embedded[] = {'a', '\0', 'b'};
+
+        /* invalid partition: NULL array */
+        TEST(json_array_append_null(NULL) == JSONFailure);
+        TEST(json_array_append_boolean(NULL, 1) == JSONFailure);
+        TEST(json_array_append_string_with_len(NULL, "abc", 3) == JSONFailure);
+
+        /* boundary: append to empty array (count 0 -> 1) */
+        TEST(json_array_get_count(arr) == 0);
+        TEST(json_array_append_null(arr) == JSONSuccess);
+        TEST(json_array_get_count(arr) == 1);
+        TEST(json_value_get_type(json_array_get_value(arr, 0)) == JSONNull);
+
+        TEST(json_array_append_boolean(arr, 1) == JSONSuccess);
+        TEST(json_array_append_boolean(arr, 0) == JSONSuccess);
+        TEST(json_array_get_boolean(arr, 1) == 1);
+        TEST(json_array_get_boolean(arr, 2) == 0);
+
+        /* string_with_len: len 0, normal, embedded '\0' */
+        TEST(json_array_append_string_with_len(arr, "", 0) == JSONSuccess);
+        TEST(json_array_append_string_with_len(arr, "hello world", 5) == JSONSuccess);
+        TEST(json_array_append_string_with_len(arr, embedded, 3) == JSONSuccess);
+        TEST(json_array_get_string_len(arr, 3) == 0);
+        TEST(STREQ(json_array_get_string(arr, 4), "hello"));
+        TEST(json_array_get_string_len(arr, 4) == 5);
+        TEST(json_array_get_string_len(arr, 5) == 3);
+        TEST(json_array_get_string(arr, 5) != NULL && json_array_get_string_len(arr, 5) == 3 &&
+            memcmp(json_array_get_string(arr, 5), embedded, 3) == 0);
+
+        /* invalid partition: NULL string, invalid UTF-8 -> array unchanged */
+        TEST(json_array_append_string_with_len(arr, NULL, 3) == JSONFailure);
+        TEST(json_array_append_string_with_len(arr, "\xff\xfe", 2) == JSONFailure);
+        TEST(json_array_get_count(arr) == 6);
+
+        json_value_free(root);
+    }
+
+    /* ---- json_array_replace_null / boolean / number / string_with_len ---- */
+    {
+        JSON_Value *root = json_parse_string("[1, 2, 3]");
+        JSON_Array *arr = json_value_get_array(root);
+        JSON_Value *empty_root = json_value_init_array();
+        JSON_Array *empty = json_value_get_array(empty_root);
+
+        /* boundary: ix = 0 (first) and ix = count-1 (last) -> success */
+        TEST(json_array_replace_null(arr, 0) == JSONSuccess);
+        TEST(json_value_get_type(json_array_get_value(arr, 0)) == JSONNull);
+        TEST(json_array_replace_boolean(arr, 2, 1) == JSONSuccess);
+        TEST(json_array_get_boolean(arr, 2) == 1);
+        TEST(json_array_replace_number(arr, 1, 42.5) == JSONSuccess);
+        TEST(DBL_EQ(json_array_get_number(arr, 1), 42.5));
+        TEST(json_array_replace_string_with_len(arr, 1, "abcdef", 3) == JSONSuccess);
+        TEST(STREQ(json_array_get_string(arr, 1), "abc"));
+        TEST(json_array_get_string_len(arr, 1) == 3);
+
+        /* boundary: ix = count and ix = SIZE_MAX -> failure */
+        TEST(json_array_replace_null(arr, 3) == JSONFailure);
+        TEST(json_array_replace_boolean(arr, 3, 0) == JSONFailure);
+        TEST(json_array_replace_number(arr, 3, 1.0) == JSONFailure);
+        TEST(json_array_replace_string_with_len(arr, 3, "x", 1) == JSONFailure);
+        TEST(json_array_replace_number(arr, (size_t)-1, 1.0) == JSONFailure);
+        TEST(json_array_get_count(arr) == 3);
+
+        /* invalid partition: NULL array, empty array, bad string */
+        TEST(json_array_replace_null(NULL, 0) == JSONFailure);
+        TEST(json_array_replace_boolean(NULL, 0, 1) == JSONFailure);
+        TEST(json_array_replace_number(NULL, 0, 1.0) == JSONFailure);
+        TEST(json_array_replace_null(empty, 0) == JSONFailure);
+        TEST(json_array_replace_string_with_len(arr, 0, NULL, 1) == JSONFailure);
+        TEST(json_array_replace_string_with_len(arr, 0, "\xff", 1) == JSONFailure);
+        TEST(json_value_get_type(json_array_get_value(arr, 0)) == JSONNull);
+
+        json_value_free(empty_root);
+        json_value_free(root);
+    }
+
+        /* ---- json_array_get_boolean / array / object / string_len ---- */
+    {
+        JSON_Value *root = json_parse_string("[true, [1], {\"k\": 1}, \"str\", 5]");
+        JSON_Array *arr = json_value_get_array(root);
+
+        /* valid partition: matching type */
+        TEST(json_array_get_boolean(arr, 0) == 1);
+        TEST(json_array_get_count(json_array_get_array(arr, 1)) == 1);
+        TEST(DBL_EQ(json_object_get_number(json_array_get_object(arr, 2), "k"), 1.0));
+        TEST(json_array_get_string_len(arr, 3) == 3);
+
+        /* invalid partition: type mismatch */
+        TEST(json_array_get_boolean(arr, 4) == -1);
+        TEST(json_array_get_array(arr, 0) == NULL);
+        TEST(json_array_get_object(arr, 1) == NULL);
+        TEST(json_array_get_string_len(arr, 4) == 0);
+
+        /* boundary: index = count, and NULL array */
+        TEST(json_array_get_boolean(arr, 5) == -1);
+        TEST(json_array_get_array(arr, 5) == NULL);
+        TEST(json_array_get_object(arr, 5) == NULL);
+        TEST(json_array_get_string_len(arr, 5) == 0);
+        TEST(json_array_get_boolean(NULL, 0) == -1);
+        TEST(json_array_get_array(NULL, 0) == NULL);
+
+        json_value_free(root);
+    }
+
+       /* ---- json_array_clear ---- */
+    {
+        JSON_Value *root = json_parse_string("[1, \"a\", [2, 3], {\"k\": [4]}]");
+        JSON_Array *arr = json_value_get_array(root);
+        JSON_Value *empty_root = json_value_init_array();
+
+        TEST(json_array_clear(NULL) == JSONFailure);
+        TEST(json_array_clear(json_value_get_array(empty_root)) == JSONSuccess);
+        TEST(json_array_get_count(json_value_get_array(empty_root)) == 0);
+
+        /* nested values must be freed (checked by g_malloc_count below) */
+        TEST(json_array_clear(arr) == JSONSuccess);
+        TEST(json_array_get_count(arr) == 0);
+        TEST(json_array_get_value(arr, 0) == NULL);
+
+        /* array is still usable after clear */
+        TEST(json_array_append_number(arr, 7) == JSONSuccess);
+        TEST(json_array_get_count(arr) == 1);
+
+        json_value_free(empty_root);
+        json_value_free(root);
+    }
+
+    /* no memory leaks in any of the above */
+    TEST(g_malloc_count == 0);
+}
+
+void test_serialize_string_escapes(void) {
+    g_malloc_count = 0;
+
+    /* ---- all control characters 0x00-0x1f (must be escaped) ---- */
+    {
+        char input[32];
+        char expected[256];
+        char *pos = expected;
+        char *serialized = NULL;
+        JSON_Value *val = NULL;
+        JSON_Value *parsed = NULL;
+        int i;
+
+        for (i = 0; i < 32; i++) {
+            input[i] = (char)i;
+        }
+        *pos++ = '\"';
+        for (i = 0; i < 32; i++) {
+            switch (i) {
+                case '\b': strcpy(pos, "\\b"); break;
+                case '\t': strcpy(pos, "\\t"); break;
+                case '\n': strcpy(pos, "\\n"); break;
+                case '\f': strcpy(pos, "\\f"); break;
+                case '\r': strcpy(pos, "\\r"); break;
+                default:   sprintf(pos, "\\u%04x", i); break;
+            }
+            pos += strlen(pos);
+        }
+        strcpy(pos, "\"");
+
+        val = json_value_init_string_with_len(input, 32);
+        TEST(val != NULL);
+        serialized = json_serialize_to_string(val);
+        TEST(serialized != NULL && strcmp(serialized, expected) == 0);
+        TEST(json_serialization_size(val) == strlen(expected) + 1);
+
+        /* round trip: parse(serialize(x)) == x */
+        parsed = json_parse_string(serialized);
+        TEST(parsed != NULL);
+        TEST(json_value_get_string_len(parsed) == 32);
+        TEST(json_value_get_string(parsed) != NULL && json_value_get_string_len(parsed) == 32 &&
+            memcmp(json_value_get_string(parsed), input, 32) == 0);
+        TEST(json_value_equals(val, parsed));
+
+        json_free_serialized_string(serialized);
+        json_value_free(parsed);
+        json_value_free(val);
+    }
+
+    /* ---- boundary: 0x1f (last escaped) vs 0x20 (first printable) ---- */
+    {
+        char *serialized = NULL;
+        JSON_Value *val = json_value_init_string_with_len("\x1f\x20", 2);
+        serialized = json_serialize_to_string(val);
+        TEST(STREQ(serialized, "\"\\u001f \""));
+        json_free_serialized_string(serialized);
+        json_value_free(val);
+    }
+
+    /* ---- boundary: 0x7f (DEL) is not escaped by JSON ---- */
+    {
+        char *serialized = NULL;
+        JSON_Value *val = json_value_init_string("a\x7f" "b");
+        serialized = json_serialize_to_string(val);
+        TEST(STREQ(serialized, "\"a\x7f" "b\""));
+        json_free_serialized_string(serialized);
+        json_value_free(val);
+    }
+
+    /* ---- control characters inside an object, pretty serialization ---- */
+    {
+        char *serialized = NULL;
+        JSON_Value *root = json_value_init_object();
+        JSON_Object *obj = json_value_get_object(root);
+        TEST(json_object_set_string(obj, "k\x01", "v\x1e") == JSONSuccess);
+        serialized = json_serialize_to_string_pretty(root);
+        TEST(STREQ(serialized, "{\n    \"k\\u0001\": \"v\\u001e\"\n}"));
+        json_free_serialized_string(serialized);
+        json_value_free(root);
+    }
+
+    /* ---- serialization into a buffer that is too small ---- */
+    {
+        char small_buf[4];
+        JSON_Value *val = json_value_init_string("\x01\x02");
+        /* needs 15 bytes: "\u0001\u0002" + '\0' */
+        TEST(json_serialize_to_buffer(val, small_buf, sizeof(small_buf)) == JSONFailure);
+        json_value_free(val);
+    }
+
+    TEST(g_malloc_count == 0);
 }
