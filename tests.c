@@ -1249,7 +1249,8 @@ void test_object_dotset_apis(void) {
         embedded[0] = 'z'; /* The setter must copy the caller's bytes. */
         stored = json_object_dotget_string(object, "strings.inner.value");
         TEST(json_object_dotget_string_len(object, "strings.inner.value") == 3);
-        TEST(stored != NULL && memcmp(stored, "a\0b", 3) == 0);
+        TEST(stored != NULL && json_object_dotget_string_len(object, "strings.inner.value") == 3 &&
+            memcmp(stored, "a\0b", 3) == 0);
         TEST(json_object_dotset_string_with_len(object, "strings.inner.empty", "ignored", 0) == JSONSuccess);
         TEST(STREQ(json_object_dotget_string(object, "strings.inner.empty"), ""));
         TEST(json_object_dotget_string_len(object, "strings.inner.empty") == 0);
@@ -1346,7 +1347,8 @@ void test_array_apis(void) {
         TEST(STREQ(json_array_get_string(arr, 4), "hello"));
         TEST(json_array_get_string_len(arr, 4) == 5);
         TEST(json_array_get_string_len(arr, 5) == 3);
-        TEST(memcmp(json_array_get_string(arr, 5), embedded, 3) == 0);
+        TEST(json_array_get_string(arr, 5) != NULL && json_array_get_string_len(arr, 5) == 3 &&
+            memcmp(json_array_get_string(arr, 5), embedded, 3) == 0);
 
         /* invalid partition: NULL string, invalid UTF-8 -> array unchanged */
         TEST(json_array_append_string_with_len(arr, NULL, 3) == JSONFailure);
@@ -1490,7 +1492,8 @@ void test_serialize_string_escapes(void) {
         parsed = json_parse_string(serialized);
         TEST(parsed != NULL);
         TEST(json_value_get_string_len(parsed) == 32);
-        TEST(memcmp(json_value_get_string(parsed), input, 32) == 0);
+        TEST(json_value_get_string(parsed) != NULL && json_value_get_string_len(parsed) == 32 &&
+            memcmp(json_value_get_string(parsed), input, 32) == 0);
         TEST(json_value_equals(val, parsed));
 
         json_free_serialized_string(serialized);
