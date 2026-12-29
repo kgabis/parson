@@ -320,6 +320,11 @@ void test_suite_3(void) {
     TEST(json_parse_string("[\"lorem\",]") != NULL);
     TEST(json_parse_string("{\"lorem\":\"ipsum\",}") != NULL);
 
+    /* Test UTF-8 BOM */
+    TEST(json_parse_string("\xEF\xBB\xBF{\"lorem\":\"ipsum\"}") != NULL);
+    TEST(json_parse_string_with_comments("\xEF\xBB\xBF{\"lorem\":\"ipsum\"}") != NULL);
+    TEST(json_parse_string_with_comments("\xEF\xBB\xBF/* dolor */ {\"lorem\":\"ipsum\"} // sit\n") != NULL);
+
     /* Test UTF-16 parsing */
     TEST(STREQ(json_string(json_parse_string("\"\\u0024x\"")), "$x"));
     TEST(STREQ(json_string(json_parse_string("\"\\u00A2x\"")), "¢x"));

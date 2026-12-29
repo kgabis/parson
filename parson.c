@@ -1400,15 +1400,14 @@ JSON_Value * json_parse_string(const char *string) {
 
 JSON_Value * json_parse_string_with_comments(const char *string) {
     JSON_Value *result = NULL;
-    char *string_mutable_copy = NULL, *string_mutable_copy_ptr = NULL;
+    char *string_mutable_copy = NULL;
     string_mutable_copy = parson_strdup(string);
     if (string_mutable_copy == NULL) {
         return NULL;
     }
     remove_comments(string_mutable_copy, "/*", "*/");
     remove_comments(string_mutable_copy, "//", "\n");
-    string_mutable_copy_ptr = string_mutable_copy;
-    result = parse_value((const char**)&string_mutable_copy_ptr, 0);
+    result = json_parse_string(string_mutable_copy);
     parson_free(string_mutable_copy);
     return result;
 }
